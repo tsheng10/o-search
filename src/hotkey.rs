@@ -1,5 +1,8 @@
-//! The hotkey thread receives only WM_HOTKEY for our registered shortcut.
+//! Use the original Ctrl gesture or one registered shortcut, never both.
 //! An auto-reset event also lets another launch show a hidden window.
+#[path = "double_ctrl.rs"]
+mod double_ctrl;
+
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::sync::mpsc;
 
@@ -97,6 +100,7 @@ impl Drop for Listener {
 pub fn start(
     wake: OwnedHandle,
     shortcut: String,
+    tap_interval_ms: u64,
     on_event: impl Fn(HotkeyEvent) + Send + 'static,
 ) -> Result<(Listener, Result<bool, String>), String> {
     let (tx, rx) = mpsc::channel();
@@ -105,8 +109,16 @@ pub fn start(
         .spawn(move || unsafe {
             let mut msg = MSG::default();
             let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
-            let registration = register(&shortcut);
-            let registered = registration == Ok(true);
+            let mut gesture = None;
+            let registration = if shortcut.trim().eq_ignore_ascii_case("double_ctrl") {
+                double_ctrl::Gesture::start(tap_interval_ms).map(|g| {
+                    gesture = Some(g);
+                    true
+                })
+            } else {
+                register(&shortcut)
+            };
+            let registered = gesture.is_none() && registration == Ok(true);
             let handles = [HANDLE(wake.as_raw_handle())];
             if tx.send((GetCurrentThreadId(), registration)).is_err() {
                 return;
@@ -125,6 +137,9 @@ pub fn start(
                     while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                         match msg.message {
                             WM_QUIT => break 'pump,
+                            double_ctrl::TOGGLE if gesture.is_some() => {
+                                on_event(HotkeyEvent::Toggle)
+                            }
                             WM_HOTKEY if registered && msg.wParam.0 == ID as usize => {
                                 on_event(HotkeyEvent::Toggle);
                             }
@@ -169,7 +184,7 @@ mod tests {
         let owner = acquire(&name, false).unwrap().unwrap();
         let (tx, rx) = mpsc::channel();
         let shortcut = "Ctrl+Alt+Shift+9";
-        let (listener, registered) = start(owner, shortcut.into(), move |e| {
+        let (listener, registered) = start(owner, shortcut.into(), 420, move |e| {
             let _ = tx.send(e);
         })
         .unwrap();
@@ -186,7 +201,7 @@ mod tests {
         let other = format!("{name}.other");
         let second = acquire(&other, false).unwrap().unwrap();
         let (tx, rx) = mpsc::channel();
-        let (_second, conflict) = start(second, shortcut.into(), move |e| {
+        let (_second, conflict) = start(second, shortcut.into(), 420, move |e| {
             let _ = tx.send(e);
         })
         .unwrap();
@@ -204,7 +219,7 @@ mod tests {
         let owner = acquire(&name, false).unwrap().unwrap();
         assert!(acquire(&name, false).unwrap().is_none());
         let (tx, rx) = mpsc::channel();
-        let (_listener, registered) = start(owner, "none".into(), move |e| {
+        let (_listener, registered) = start(owner, "none".into(), 420, move |e| {
             let _ = tx.send(e);
         })
         .unwrap();

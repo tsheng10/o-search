@@ -53,7 +53,7 @@ pub struct Config {
     pub include_local_programs: bool,
     pub skip_build_dirs: bool,
     pub show_hidden: bool,
-    /// Registered Windows shortcut. "none" keeps launch-to-show only.
+    /// Original gesture, a registered Windows shortcut, or "none" for launch-to-show.
     pub hotkey: String,
     pub tap_interval_ms: u64,
     pub max_results: usize,
@@ -84,7 +84,7 @@ impl Default for Config {
             include_local_programs: true,
             skip_build_dirs: true,
             show_hidden: false,
-            hotkey: "Ctrl+Alt+O".into(),
+            hotkey: "double_ctrl".into(),
             tap_interval_ms: 420,
             max_results: 80,
             refresh_after_hours: 12,
@@ -388,7 +388,7 @@ mod tests {
         fs::write(&paths.config_path, r#"{"schema_version": 2, "max_results": 75}"#).unwrap();
         let (cfg, note) = Config::load_or_migrate(&paths);
         assert!(cfg.include_network_drives);
-        assert_eq!(cfg.hotkey, "Ctrl+Alt+O");
+        assert_eq!(cfg.hotkey, "double_ctrl");
         assert_eq!(cfg.network_max_items_per_drive, 2_000_000);
         assert_eq!(cfg.network_refresh_after_hours, 24);
         assert_eq!(cfg.network_threads, 4);

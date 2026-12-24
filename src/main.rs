@@ -122,7 +122,7 @@ fn print_help() {
            --version              显示版本\n\
          \n\
          快捷键:\n\
-           Ctrl+Alt+O             呼出 / 收起搜索框（config.json 的 hotkey 可改）\n\
+           双击 Ctrl              呼出 / 收起搜索框（config.json 的 hotkey 可改）\n\
            Esc                    在搜索框内收起\n\
            退出按钮               关闭程序\n\
            Enter / 左键单击       打开选中项\n\
@@ -154,7 +154,7 @@ fn main() {
     attach_parent_console_if_cli(&args);
 
     if args.version {
-        out_line(&format!("O-SEARCH {VERSION} (registered hotkey)"));
+        out_line(&format!("O-SEARCH {VERSION} (configurable hotkey)"));
         return;
     }
     if args.help {

@@ -118,8 +118,9 @@ impl OSearchApp {
         });
         let (cmd_tx, cmd_rx) = mpsc::channel();
         let ctx_hk = cc.egui_ctx.clone();
-        let shortcut = engine.config().hotkey;
-        let (listener, registration) = hotkey::start(wake, shortcut.clone(), move |ev| {
+        let config = engine.config();
+        let shortcut = config.hotkey;
+        let (listener, registration) = hotkey::start(wake, shortcut.clone(), config.tap_interval_ms, move |ev| {
             if cmd_tx.send(ev).is_err() {
                 return;
             }
@@ -133,8 +134,12 @@ impl OSearchApp {
         let start_hidden = start_hidden && registration.is_ok();
         let shortcut_label = match registration {
             Ok(true) => {
-                log::info!("registered shortcut {shortcut}");
-                shortcut
+                log::info!("active shortcut {shortcut}");
+                if shortcut.trim().eq_ignore_ascii_case("double_ctrl") {
+                    String::new()
+                } else {
+                    shortcut
+                }
             }
             Ok(false) => "再次启动可呼出".into(),
             Err(e) => {
@@ -453,7 +458,9 @@ impl eframe::App for OSearchApp {
                             egui::vec2(title_resp.rect.width(), 1.0),
                         );
                         ui.painter().rect_filled(rule_rect, 0.0, TEXT_PRIMARY);
-                        ui.label(RichText::new(&self.shortcut_label).size(12.0).color(ACCENT_GOLD));
+                        if !self.shortcut_label.is_empty() {
+                            ui.label(RichText::new(&self.shortcut_label).size(12.0).color(ACCENT_GOLD));
+                        }
                     });
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
