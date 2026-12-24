@@ -1,10 +1,16 @@
-# O-SEARCH (v0.2.3)
+# O-SEARCH · Windows compatibility branch (based on v0.2.3)
 
 Cross-device portable Windows x64 global file & app launcher powered by the [`arke-core`](https://github.com/Koimsurai/Arke) indexing & search engine.
 
-## Download
+## Search with double Ctrl
 
-Download the latest standalone portable `o-search.exe` (no installer or runtime required) from [Releases](https://github.com/KARNACA/o-search/releases/latest), place it in any writable folder, and run it directly. Verify checksums against `SHA256SUMS.txt`.
+Build this branch with its pinned Arke submodule. Start O-SEARCH and **tap Ctrl twice** to show or hide the original search box. Type a file or folder name to search the local index and mapped shares. Enter opens a result and Ctrl+Enter reveals its location. Esc hides the focused window. Launching O-SEARCH again brings the running copy to the front.
+
+The default `"hotkey": "double_ctrl"` uses the upstream low-level Windows keyboard hook for this gesture. It forwards keys to Windows and sends only a toggle notification to the launcher. Avoid assigning the same gesture to two launchers.
+
+For compatibility mode, quit the launcher, set `"hotkey": "Ctrl+Alt+O"` in `data/config.json` and restart. This registers just the shortcut with Windows via `RegisterHotKey`. Use a letter, number or `Space` with Ctrl or Alt and optional Shift. To reopen only by launching the app, set `"hotkey": "none"`. Neither option installs a keyboard hook. If the selected shortcut is unavailable, the window opens with a warning even on hidden startup.
+
+Mapped drives are discovered for the current Windows user. Searches use the local index. Initial indexing takes time, and live changes depend on the share supporting notifications. An offline drive can return cached results. The default limit is 2,000,000 entries per network drive.
 
 ## What's Fixed in v0.2.x (Portable Cross-Device Architecture)
 
@@ -19,7 +25,7 @@ Download the latest standalone portable `o-search.exe` (no installer or runtime 
 - **Live drive hot-plug**: Detects newly mounted/unmounted drives automatically.
 - **Self-watch loop prevention**: Excludes both `data/` and `data/devices/<id>/` via Arke's `KnownFolders`.
 - **Frecency ranking + Pinyin/fuzzy matching + Start Menu `.lnk` boost**.
-- **Original minimalist UI & global hotkeys restored**: Exact `v0.1.2` Obsidian-Emerald palette (`#080D0B` / `#CAD3C9` / `#69BD93` / `#D6B273`), embedded `Instrument Sans` typography, `780×576` frameless window, zero tray clutter, dual-thread `WH_KEYBOARD_LL` double-tap Ctrl (fires immediately on 2nd Ctrl key-down), and **anywhere-Esc** hide with previous-window focus restoration.
+- **Original minimalist UI**: Obsidian-Emerald palette, embedded Instrument Sans typeface and a 780×576 frameless window with a shortcut hint.
 - **Compact advanced query syntax hint (`v0.2.3`)**: Persistent low-contrast quick-reference hint on the right side of the footer (responsive to available width) with a dark-locked, high-contrast hover cheat sheet card covering `ext:`, `type:`, `file:`/`folder:`, `size:`, `dm:`, `dir\name`, wildcards, `'`/`^`/`$`/`!`, and pinyin matching.
 
 ## Portable Layout
@@ -52,9 +58,9 @@ o-search/
 
 ## Shortcuts
 
-- **Double-tap Ctrl**: Show / hide search box (ignores `Ctrl+C`, long holds, injected events)
-- **Esc**: Hide search box (works globally even when unfocused)
-- **Ctrl+Alt+Q**: Quit O-SEARCH
+- **Double-tap Ctrl**: Toggle the search box (configurable)
+- **Esc**: Hide the focused search box
+- **退出**: Quit O-SEARCH
 - **↑ / ↓ / PgUp / PgDn**: Navigate results
 - **Enter** / **Left click**: Open selected item
 - **Ctrl+Enter**: Reveal in Explorer (`explorer.exe /select,"..."`)
@@ -66,8 +72,9 @@ o-search/
 Clone with the pinned `Arke` submodule:
 
 ```powershell
-git clone --recursive <repo-url>
+git clone --recursive --branch compat/registered-hotkey https://github.com/tsheng10/o-search.git
 cd o-search
+cargo test --locked
 ```
 
 MSVC static-CRT build (default in CI):
