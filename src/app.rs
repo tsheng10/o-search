@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fs;
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::io::OwnedHandle;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,7 +26,7 @@ use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId, HWND_TOPMOST,
     IsWindow, SW_HIDE, SW_SHOW, SW_SHOWNORMAL, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
-    SetForegroundWindow, SetWindowPos, ShowWindow,
+    SW_SHOWNOACTIVATE, SetForegroundWindow, SetWindowPos, ShowWindow, ShowWindowAsync,
 };
 use windows::core::PCWSTR;
 
@@ -61,12 +62,6 @@ const ACCENT_GOLD: Color32 = Color32::from_rgb(214, 178, 115); // #D6B273
 
 const INSTRUMENT_SANS_TTF: &[u8] = include_bytes!("../assets/InstrumentSans.ttf");
 
-enum UiCommand {
-    Toggle,
-    Hide,
-    Quit,
-}
-
 struct SearchReq {
     seq: u64,
     query: String,
@@ -83,7 +78,9 @@ pub struct OSearchApp {
     engine: Arc<SearchEngine>,
     hwnd: Option<isize>,
     prev_foreground: Option<isize>,
-    cmd_rx: Receiver<UiCommand>,
+    cmd_rx: Receiver<HotkeyEvent>,
+    _listener: hotkey::Listener,
+    shortcut_label: String,
     search_tx: Sender<SearchReq>,
     search_rx: Receiver<SearchResp>,
     icons: Option<IconLoader>,
@@ -109,37 +106,42 @@ impl OSearchApp {
         cc: &eframe::CreationContext<'_>,
         engine: Arc<SearchEngine>,
         start_hidden: bool,
-        _startup_note: Option<String>,
-    ) -> Self {
+        wake: OwnedHandle,
+    ) -> Result<Self, String> {
         install_fonts(&cc.egui_ctx);
         apply_visuals(&cc.egui_ctx);
 
-        // Capture native Win32 HWND so wake thread and show/hide can control visibility & focus directly
+        // A hidden eframe window may not paint until Windows shows it again.
         let hwnd = cc.window_handle().ok().and_then(|wh| match wh.as_raw() {
             RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
             _ => None,
         });
-        if let Some(h) = hwnd {
-            hotkey::set_app_hwnd(h);
-        }
-        hotkey::set_window_visible(!start_hidden);
-
-        let (cmd_tx, cmd_rx) = mpsc::channel::<UiCommand>();
-
-        // Exact v0.1.2 dual-thread global hotkey hook (double-tap Ctrl + anywhere-Esc + Ctrl+Alt+Q)
+        let (cmd_tx, cmd_rx) = mpsc::channel();
         let ctx_hk = cc.egui_ctx.clone();
-        let tx_hk = cmd_tx;
-        if let Err(e) = hotkey::start(engine.config().tap_interval_ms, move |ev| {
-            let cmd = match ev {
-                HotkeyEvent::Toggle => UiCommand::Toggle,
-                HotkeyEvent::Hide => UiCommand::Hide,
-                HotkeyEvent::Quit => UiCommand::Quit,
-            };
-            let _ = tx_hk.send(cmd);
+        let shortcut = engine.config().hotkey;
+        let (listener, registration) = hotkey::start(wake, shortcut.clone(), move |ev| {
+            if cmd_tx.send(ev).is_err() {
+                return;
+            }
+            if let Some(h) = hwnd {
+                unsafe {
+                    let _ = ShowWindowAsync(HWND(h as *mut _), SW_SHOWNOACTIVATE);
+                }
+            }
             ctx_hk.request_repaint();
-        }) {
-            log::error!("hotkey start error: {e}");
-        }
+        })?;
+        let start_hidden = start_hidden && registration.is_ok();
+        let shortcut_label = match registration {
+            Ok(true) => {
+                log::info!("registered shortcut {shortcut}");
+                shortcut
+            }
+            Ok(false) => "再次启动可呼出".into(),
+            Err(e) => {
+                log::warn!("shortcut registration failed: {e}");
+                "快捷键不可用 · 再次启动可呼出，或修改 config.json 中的 hotkey 后重启".into()
+            }
+        };
 
         // Background search worker
         let (search_tx, worker_rx) = mpsc::channel::<SearchReq>();
@@ -204,6 +206,8 @@ impl OSearchApp {
             hwnd,
             prev_foreground,
             cmd_rx,
+            _listener: listener,
+            shortcut_label,
             search_tx,
             search_rx,
             icons,
@@ -224,13 +228,14 @@ impl OSearchApp {
             last_status_poll: Instant::now(),
         };
         app.submit_search();
-        app
+        Ok(app)
     }
 
     fn show(&mut self, ctx: &egui::Context) {
-        self.prev_foreground = capture_other_foreground();
+        if !self.visible {
+            self.prev_foreground = capture_other_foreground();
+        }
         self.visible = true;
-        hotkey::set_window_visible(true);
         position_on_cursor_monitor(ctx, WINDOW_WIDTH, WINDOW_HEIGHT);
         ctx.send_viewport_cmd(ViewportCommand::Visible(true));
         ctx.send_viewport_cmd(ViewportCommand::Focus);
@@ -239,14 +244,11 @@ impl OSearchApp {
         }
         self.focus_input = true;
         self.select_all_on_focus = !self.query.is_empty();
-        if self.query.trim().is_empty() {
-            self.submit_search();
-        }
+        self.submit_search();
     }
 
     fn hide(&mut self, ctx: &egui::Context) {
         self.visible = false;
-        hotkey::set_window_visible(false);
         ctx.send_viewport_cmd(ViewportCommand::Visible(false));
         if let Some(h) = self.hwnd {
             unsafe {
@@ -264,9 +266,6 @@ impl OSearchApp {
     }
 
     fn quit(&mut self, ctx: &egui::Context) {
-        hotkey::set_window_visible(false);
-        self.engine.shutdown();
-        hotkey::stop();
         ctx.send_viewport_cmd(ViewportCommand::Close);
     }
 
@@ -306,22 +305,8 @@ impl eframe::App for OSearchApp {
         // 1. Drain global hotkey commands
         while let Ok(cmd) = self.cmd_rx.try_recv() {
             match cmd {
-                UiCommand::Toggle => {
-                    if self.visible {
-                        self.hide(ctx);
-                    } else {
-                        self.show(ctx);
-                    }
-                }
-                UiCommand::Hide => {
-                    if self.visible {
-                        self.hide(ctx);
-                    }
-                }
-                UiCommand::Quit => {
-                    self.quit(ctx);
-                    return;
-                }
+                HotkeyEvent::Toggle if self.visible => self.hide(ctx),
+                HotkeyEvent::Toggle | HotkeyEvent::Show => self.show(ctx),
             }
         }
 
@@ -367,10 +352,10 @@ impl eframe::App for OSearchApp {
             let prev_net_scan = self.status.net_scanning;
             self.status = self.engine.status_snapshot();
             self.last_status_poll = Instant::now();
-            if !self.query.trim().is_empty()
+            if self.visible && !self.searching && !self.query.trim().is_empty()
                 && ((prev_local_scan.is_some() && self.status.local_scanning.is_none())
                     || (prev_net_scan.is_some() && self.status.net_scanning.is_none())
-                    || (self.results.is_empty() && prev_count != self.status.total_count))
+                    || prev_count != self.status.total_count)
             {
                 self.submit_search();
             }
@@ -468,12 +453,13 @@ impl eframe::App for OSearchApp {
                             egui::vec2(title_resp.rect.width(), 1.0),
                         );
                         ui.painter().rect_filled(rule_rect, 0.0, TEXT_PRIMARY);
+                        ui.label(RichText::new(&self.shortcut_label).size(12.0).color(ACCENT_GOLD));
                     });
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
                         if minimal_btn(ui, "退出")
-                            .on_hover_text("退出 O-SEARCH（Ctrl+Alt+Q）")
+                            .on_hover_text("退出 O-SEARCH")
                             .clicked()
                         {
                             self.quit(ctx);
@@ -561,15 +547,11 @@ impl eframe::App for OSearchApp {
             self.render_footer(ui);
         });
 
-        if busy {
-            ctx.request_repaint_after(Duration::from_millis(250));
-        }
+        ctx.request_repaint_after(poll_interval);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        hotkey::set_window_visible(false);
         self.engine.shutdown();
-        hotkey::stop();
     }
 }
 
